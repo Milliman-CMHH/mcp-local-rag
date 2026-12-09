@@ -161,11 +161,22 @@ jobs:
           git -c user.name="${APP_SLUG}[bot]" \
               -c user.email="$app_id+${APP_SLUG}[bot]@users.noreply.github.com" \
               commit -m "fix(deps): make CI pass on #$PR [dependabot skip]"
+          # The PR may have been closed or updated since the `target` job looked. Check
+          # before touching auto-merge, so a stale run leaves a newer commit's auto-merge alone.
+          # If the PR can't be read, stop without touching it.
+          pr_state=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json state,headRefOid \
+            --jq '"\(.state) \(.headRefOid)"') || { echo "result=push-failed" >> "$GITHUB_OUTPUT"; exit 0; }
+          read -r state head <<< "$pr_state" || true
+          if [[ "$state" != OPEN ]]; then
+            echo "result=closed" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if [[ "$head" != "$HEAD_SHA" ]]; then
+            echo "result=stale" >> "$GITHUB_OUTPUT"; exit 0
+          fi
           # Turn off the auto-merge dependabot-auto-merge.yml queued, so the fix can't merge
           # without a person even if the ruleset changes. Its token needs Contents write and Pull requests read.
           GH_TOKEN="$APP_TOKEN" gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --disable-auto || true
-          # Check again right before the push: the PR may have been closed or updated
-          # since the `target` job looked. gh --jq prints nothing for null, so compare in jq.
+          # Check again right before the push. gh --jq prints nothing for null, so compare in jq.
           pr_state=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json state,headRefOid,autoMergeRequest \
             --jq '"\(.state) \(.headRefOid) \(.autoMergeRequest == null)"') || pr_state=""
           read -r state head disabled <<< "$pr_state" || true
@@ -173,7 +184,9 @@ jobs:
             echo "result=closed" >> "$GITHUB_OUTPUT"; exit 0
           fi
           if [[ -n "$head" && "$head" != "$HEAD_SHA" ]]; then
-            echo "result=stale" >> "$GITHUB_OUTPUT"; exit 0
+            # The branch moved between the first check and the disable, which may have
+            # turned off the newer commit's auto-merge.
+            echo "result=stale-after-disable" >> "$GITHUB_OUTPUT"; exit 0
           fi
           if [[ "$disabled" != true ]]; then
             echo "result=auto-merge-not-disabled" >> "$GITHUB_OUTPUT"; exit 0
@@ -214,6 +227,7 @@ jobs:
             auto-merge-not-disabled) lead="CI failed, and Copilot proposed a fix, but the queued auto-merge could not be turned off, so the fix was not pushed. The patch is in the CI run's artifacts." ;;
             closed)      lead="CI failed, and Copilot proposed a fix, but the PR was closed while it worked. The fix was not pushed." ;;
             stale)       lead="CI failed, and Copilot proposed a fix, but the branch moved while it worked. The fix was not pushed." ;;
+            stale-after-disable) lead="CI failed, and Copilot proposed a fix, but the branch moved while it worked. The fix was not pushed, and auto-merge may have been turned off for the newer commit. Re-enable auto-merge or merge the PR." ;;
             touches-workflows) lead="CI failed, and Copilot proposed a fix that changes workflows. The fix was not pushed; the patch is in the CI run's artifacts for a person to apply." ;;
             push-failed) lead="CI failed, and Copilot proposed a fix that could not be pushed." ;;
             *)           lead="CI failed, and Copilot did not produce a fix." ;;

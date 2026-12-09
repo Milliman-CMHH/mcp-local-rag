@@ -46,8 +46,11 @@ repository, and the merge app's key is only available to jobs that run from
   re-enable auto-merge or merge the PR. It turns auto-merge off again after
   the push, in case a delayed `Dependabot auto-merge` run re-queued it; if it
   is still on, the comment says to turn it off before reviewing. If the PR was
-  closed or updated while Copilot worked, the fix is not pushed. If the fix
-  is wrong, push a better one or close the PR. The comment includes Copilot's
+  closed or updated while Copilot worked, the fix is not pushed. That is
+  checked before auto-merge is turned off, so a stale attempt leaves a newer
+  commit's auto-merge alone; if the branch moves in the moment between that
+  check and turning it off, the comment says to re-enable auto-merge or merge
+  the PR. If the fix is wrong, push a better one or close the PR. The comment includes Copilot's
   summary as unverified plain text; review the diff, not the summary.
 - **New versions wait 7 days:** every ecosystem in `dependabot.yml` has a
   7-day `cooldown`, so a release that is pulled soon after publishing never
