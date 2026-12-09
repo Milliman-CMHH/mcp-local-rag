@@ -1,0 +1,291 @@
+name: Dependabot fix
+
+# When `CI` fails on a Dependabot PR, its `Propose a Dependabot fix` job (in
+# ci.yml) runs Copilot CLI and uploads the proposed fix as an artifact. This
+# workflow then turns off the auto-merge `Dependabot auto-merge` queued, has
+# the merge app push the fix to the PR, and asks the people in REVIEWERS to
+# review it. The app's push gets a normal CI run, and `Dependabot auto-merge`
+# won't approve or re-queue it, so a person approves, then re-enables
+# auto-merge or merges.
+#
+# Only a failed `pull_request` run on a PR whose commits are all Dependabot's
+# own is handed off, so the CI run on the app's fix never starts another.
+# The fix commit carries `[dependabot skip]`, so Dependabot can still rebase
+# the branch, which drops the fix and starts a fresh attempt. A fix that
+# touches .github/workflows/ or .github/actions/ is not pushed; it stays in
+# the CI run's artifacts. This repository is public, so Copilot's session log
+# is not saved: anyone can download the run's artifacts.
+#
+# Copilot and the PR's code run in ci.yml under pull_request, so whatever they
+# write to the Actions cache stays scoped to the PR. This workflow runs no
+# branch code: it treats the artifact as data, applies the patch with git, and
+# can't push workflow changes. The app's key is only in the main-only
+# `dependabot-automation` environment.
+
+on:
+  # Runs from main with the default branch's workflow file, and never runs the
+  # PR's code.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
+    workflows: [CI]
+    types: [completed]
+    branches: ["dependabot/**"]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+
+env:
+  # GitHub logins, comma-separated, asked to review every fix.
+  REVIEWERS: Jozef833,milliman-mk
+
+jobs:
+  target:
+    name: Find the pull request
+    # Not keyed on who started the CI run (a maintainer can reopen or re-run it):
+    # the find step checks the PR's author, head and commits. This repository is
+    # public: a fork PR can name its branch dependabot/..., so the head
+    # repository is checked too.
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      pr: ${{ steps.find.outputs.pr }}
+    steps:
+      - name: Find an open Dependabot PR still at the failed commit
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          # Dependabot PRs leave workflow_run.pull_requests empty, so look the branch up.
+          pr=$(gh api "repos/$REPO/pulls" -X GET -f head="${REPO%%/*}:$BRANCH" -f state=open \
+            --jq '.[] | select(.user.login == "dependabot[bot]" and .head.sha == "'"$HEAD_SHA"'") | .number')
+          if [[ -z "$pr" ]]; then
+            echo "No open Dependabot PR on $BRANCH at $HEAD_SHA."
+            exit 0
+          fi
+          # The commits endpoint lists at most 250 commits, so a longer PR can't be checked.
+          count=$(gh api "repos/$REPO/pulls/$pr" --jq .commits)
+          if [[ ! "$count" =~ ^[0-9]+$ ]] || (( count > 250 )); then
+            echo "#$pr has ${count:-an unknown number of} commits, too many to check; leaving it to a person."
+            exit 0
+          fi
+          others=$(gh api "repos/$REPO/pulls/$pr/commits" --paginate --jq '.[] | select(
+              (.author.login // "") != "dependabot[bot]" or
+              (.committer.login // "") != "web-flow" or
+              (.commit.verification.verified | not)
+            ) | .sha')
+          if [[ -n "$others" ]]; then
+            echo "#$pr already carries commits that are not Dependabot's own; leaving it to its reviewer."
+            exit 0
+          fi
+          echo "pr=$pr" >> "$GITHUB_OUTPUT"
+
+  hand-off:
+    name: Push the fix and request review
+    needs: target
+    if: needs.target.outputs.pr != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: dependabot-automation
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR: ${{ needs.target.outputs.pr }}
+      BRANCH: ${{ github.event.workflow_run.head_branch }}
+      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+      CI_RUN_URL: ${{ github.event.workflow_run.html_url }}
+    steps:
+      # From the failed CI run. Missing if Copilot didn't run or produced nothing.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: dependabot-fix
+          path: ${{ runner.temp }}/dependabot-fix
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      # Contents write and Pull requests read (to turn off auto-merge) only:
+      # without Workflows write, GitHub also rejects a push that changes a workflow.
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: merge-app
+        with:
+          client-id: ${{ vars.MERGE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.MERGE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: read
+
+      # The app token is kept so the fix can be pushed. Nothing from the
+      # branch runs in this job: the patch is applied with git, not built.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked]
+        with:
+          ref: ${{ github.event.workflow_run.head_branch }}
+          path: target
+          token: ${{ steps.merge-app.outputs.token }}
+          persist-credentials: true
+
+      - name: Push the fix
+        id: push
+        working-directory: target
+        env:
+          PATCH: ${{ runner.temp }}/dependabot-fix/fix.patch
+          APP_SLUG: ${{ steps.merge-app.outputs.app-slug }}
+          APP_TOKEN: ${{ steps.merge-app.outputs.token }}
+        run: |
+          set -euo pipefail
+          if [[ ! -s "$PATCH" ]]; then
+            echo "result=no-fix" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if [[ "$(git rev-parse HEAD)" != "$HEAD_SHA" ]]; then
+            echo "result=stale" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          git apply --index "$PATCH"
+          # Workflows published before review could approve the app's own push.
+          # -z and --no-renames list every path git writes, old names included.
+          # The list is read in full first: with pipefail, grep -q stopping early
+          # on a pipe would fail the pipeline and skip this check.
+          changed=$(git diff --cached --name-only -z --no-renames | tr '\0' '\n')
+          if grep -qiE '^\.github/(workflows|actions)(/|$)' <<< "$changed"; then
+            echo "result=touches-workflows" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          app_id=$(gh api "users/${APP_SLUG}[bot]" --jq .id)
+          git -c user.name="${APP_SLUG}[bot]" \
+              -c user.email="$app_id+${APP_SLUG}[bot]@users.noreply.github.com" \
+              commit -m "fix(deps): make CI pass on #$PR [dependabot skip]"
+          # The PR may have been closed or updated since the `target` job looked. Check
+          # before touching auto-merge, so a stale run leaves a newer commit's auto-merge alone.
+          # If the PR can't be read, stop without touching it.
+          pr_state=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json state,headRefOid \
+            --jq '"\(.state) \(.headRefOid)"') || { echo "result=push-failed" >> "$GITHUB_OUTPUT"; exit 0; }
+          read -r state head <<< "$pr_state" || true
+          if [[ "$state" != OPEN ]]; then
+            echo "result=closed" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if [[ "$head" != "$HEAD_SHA" ]]; then
+            echo "result=stale" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          # Turn off the auto-merge dependabot-auto-merge.yml queued, so the fix can't merge
+          # without a person even if the ruleset changes. Its token needs Contents write and Pull requests read.
+          GH_TOKEN="$APP_TOKEN" gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --disable-auto || true
+          # Check again right before the push. gh --jq prints nothing for null, so compare in jq.
+          pr_state=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json state,headRefOid,autoMergeRequest \
+            --jq '"\(.state) \(.headRefOid) \(.autoMergeRequest == null)"') || pr_state=""
+          read -r state head disabled <<< "$pr_state" || true
+          if [[ -n "$state" && "$state" != OPEN ]]; then
+            echo "result=closed" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if [[ -n "$head" && "$head" != "$HEAD_SHA" ]]; then
+            # The branch moved between the first check and the disable, which may have
+            # turned off the newer commit's auto-merge.
+            echo "result=stale-after-disable" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if [[ "$disabled" != true ]]; then
+            echo "result=auto-merge-not-disabled" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          # The lease makes the push fail unless the branch is still at HEAD_SHA, even if it
+          # was reset to an ancestor after the check above.
+          if git push --force-with-lease="refs/heads/$BRANCH:$HEAD_SHA" origin "HEAD:$BRANCH"; then
+            echo "sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+            # A delayed `Dependabot auto-merge` run can re-queue auto-merge between the
+            # check above and the push, so turn it off again. A run after the push stops
+            # at its head check or fails --match-head-commit.
+            GH_TOKEN="$APP_TOKEN" gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --disable-auto || true
+            disabled=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json autoMergeRequest --jq '.autoMergeRequest == null') || disabled=unknown
+            if [[ "$disabled" == true ]]; then
+              echo "result=pushed" >> "$GITHUB_OUTPUT"
+            else
+              echo "result=pushed-auto-merge-on" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "result=push-failed" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Comment and label
+        if: always()
+        env:
+          RESULT: ${{ steps.push.outputs.result }}
+          SHA: ${{ steps.push.outputs.sha }}
+          PATCH: ${{ runner.temp }}/dependabot-fix/fix.patch
+          SUMMARY: ${{ runner.temp }}/dependabot-fix/summary.md
+          USAGE: ${{ runner.temp }}/dependabot-fix/usage.json
+          DURATION: ${{ runner.temp }}/dependabot-fix/duration-seconds
+        run: |
+          set -euo pipefail
+          if [[ -z "$RESULT" ]]; then
+            if [[ -s "$PATCH" ]]; then RESULT=push-failed; else RESULT=no-fix; fi
+          fi
+          case "$RESULT" in
+            pushed)      lead="CI failed, and Copilot pushed $SHA to fix it. Auto-merge was turned off, so after approving, re-enable auto-merge or merge the PR." ;;
+            pushed-auto-merge-on) lead="CI failed, and Copilot pushed $SHA to fix it, but auto-merge is still on and could not be turned off. Turn off auto-merge before reviewing; after approving, re-enable it or merge the PR." ;;
+            auto-merge-not-disabled) lead="CI failed, and Copilot proposed a fix, but the queued auto-merge could not be turned off, so the fix was not pushed. The patch is in the CI run's artifacts." ;;
+            closed)      lead="CI failed, and Copilot proposed a fix, but the PR was closed while it worked. The fix was not pushed." ;;
+            stale)       lead="CI failed, and Copilot proposed a fix, but the branch moved while it worked. The fix was not pushed." ;;
+            stale-after-disable) lead="CI failed, and Copilot proposed a fix, but the branch moved while it worked. The fix was not pushed, and auto-merge may have been turned off for the newer commit. Re-enable auto-merge or merge the PR." ;;
+            touches-workflows) lead="CI failed, and Copilot proposed a fix that changes workflows. The fix was not pushed; the patch is in the CI run's artifacts for a person to apply." ;;
+            push-failed) lead="CI failed, and Copilot proposed a fix that could not be pushed." ;;
+            *)           lead="CI failed, and Copilot did not produce a fix." ;;
+          esac
+          {
+            echo "$lead"
+            echo
+            if [[ -s "$SUMMARY" ]]; then
+              # Copilot wrote this after running the branch's dependencies, so treat it as untrusted:
+              # drop @ so it can't mention anyone, and fence it so it renders as plain text.
+              summary=$(tr -d '@' < "$SUMMARY")
+              fence='~~~~'
+              while grep -qF -- "$fence" <<< "$summary"; do fence+='~'; done
+              echo "**Copilot's summary (unverified).** Copilot wrote this after running the updated dependency's code. Review the diff, not this text."
+              echo
+              echo "${fence}text"
+              printf '%s\n' "$summary"
+              echo "$fence"
+              echo
+            fi
+            if [[ -s "$USAGE" ]]; then
+              # The agent ran with the branch's dependencies installed, so only numbers and a cleaned model name get through.
+              jq -r --arg secs "$(tr -dc '0-9' < "$DURATION" 2>/dev/null || true)" '
+                def n: tonumber? // 0;
+                def k: if . >= 1000 then "\(. / 100 | round / 10)k" else tostring end;
+                def dur: round as $s | if $s >= 60 then "\($s / 60 | floor)m \($s % 60)s" else "\($s)s" end;
+                "**Copilot usage**",
+                "",
+                "| Model | Requests | Input tokens | Cached | Output tokens |",
+                "|---|---:|---:|---:|---:|",
+                (.modelMetrics // {} | to_entries[] |
+                  "| \(.key | gsub("[^A-Za-z0-9._:-]"; "")) | \(.value.requests.count | n) | \(.value.usage.inputTokens | n | k) | \(.value.usage.cacheReadTokens | n | k) | \(.value.usage.outputTokens | n | k) |"),
+                "",
+                "Premium requests: \(.totalPremiumRequestCost | n) · AI credits: \(.totalNanoAiu | n / 1e9 * 100 | round / 100) · Model time: \(.totalApiDurationMs | n / 1000 | dur)"
+                  + (if $secs != "" then " · Run time: \($secs | n | dur)" else "" end),
+                ""
+              ' "$USAGE" || printf "Copilot's usage statistics could not be read.\n\n"
+            fi
+            echo "CI run, with the patch as an artifact: $CI_RUN_URL"
+          } > "$RUNNER_TEMP/comment.md"
+          gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/comment.md"
+          gh label create dependabot-fix --repo "$GITHUB_REPOSITORY" --color d93f0b \
+            --description "CI failed on a Dependabot update; a person must review" --force
+          gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label dependabot-fix
+
+      - name: Request review
+        if: always() && steps.push.outputs.result != 'closed'
+        run: |
+          set -euo pipefail
+          args=()
+          IFS=',' read -ra logins <<< "$REVIEWERS"
+          for login in "${logins[@]}"; do args+=(-f "reviewers[]=$login"); done
+          gh api -X POST "repos/$GITHUB_REPOSITORY/pulls/$PR/requested_reviewers" "${args[@]}" > /dev/null

@@ -1,0 +1,289 @@
+name: CI
+
+# Lint, typecheck and tests for every PR (Dependabot's included) and every
+# push to main. Only the `CI` job is a required status check; it fails if any
+# job it waits on fails, so jobs can be added or renamed without touching the
+# main ruleset. The Dependabot fix jobs at the end run after it and never hold
+# it up.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  # Without this, a merge queue would wait forever for the required CI check.
+  merge_group:
+
+permissions:
+  contents: read
+
+# A new push to a PR cancels its older run. Other runs are grouped by commit,
+# so a later merge can't replace an earlier merge's queued run.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  python:
+    name: Python lint, typecheck, tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      # Fails if uv.lock is out of date with pyproject.toml.
+      - name: uv sync
+        run: uv sync --locked
+
+      - name: ruff check
+        run: uv run --locked ruff check .
+
+      - name: ruff format
+        run: uv run --locked ruff format --check .
+
+      - name: pyright
+        run: uv run --locked pyright
+
+      - name: pytest
+        run: uv run --locked pytest tests
+
+  # Dependabot's github-actions updates merge without a person, so every
+  # workflow change gets this check first.
+  workflows:
+    name: Workflow lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: actionlint
+        run: uvx --from "actionlint-py==1.7.12.25" actionlint -color
+
+      # Offline: only the audits that need no API calls. High severity only,
+      # until the older files' medium findings are fixed.
+      - name: zizmor
+        run: uvx "zizmor==1.32.0" --offline --min-severity=high .github/
+
+  ci:
+    name: CI
+    if: always()
+    needs: [python, workflows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # A skipped job counts as passing for a required check, so fail
+      # explicitly unless every job succeeded.
+      - name: Check job results
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Job results: $RESULTS"
+          for result in $RESULTS; do
+            if [ "$result" != "success" ]; then
+              exit 1
+            fi
+          done
+
+  # When CI fails on a Dependabot PR, Copilot CLI proposes a fix and uploads it
+  # as the `dependabot-fix` artifact. `Dependabot fix` (dependabot-fix.yml)
+  # pushes it and asks for review; see .github/DEPENDABOT.md.
+  #
+  # This runs under pull_request, not workflow_run, so the PR's code (and the
+  # updated dependency) only runs where caches are scoped to refs/pull/N/merge,
+  # which main never restores. Its token can read the repository and make
+  # Copilot requests; it has no secrets and can't write. The code it builds and
+  # tests can read that token until the job ends. The `CI` job doesn't wait for
+  # it, so the required check reports as soon as the checks finish.
+  dependabot-fix-target:
+    name: Check the Dependabot PR
+    needs: ci
+    if: >-
+      !cancelled() && needs.ci.result == 'failure' &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      dependabot-only: ${{ steps.authors.outputs.dependabot-only }}
+    steps:
+      # Same rule as dependabot-auto-merge.yml. Skips the CI run on the app's
+      # fix, and PRs a person has pushed to.
+      - name: Require Dependabot-only commits
+        id: authors
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          # The commits endpoint lists at most 250 commits, so a longer PR can't be checked.
+          count=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .commits)
+          if [[ ! "$count" =~ ^[0-9]+$ ]] || (( count > 250 )); then
+            echo "#$PR has ${count:-an unknown number of} commits, too many to check; leaving it to a person."
+            echo "dependabot-only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          others=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/commits" --paginate --jq '.[] | select(
+              (.author.login // "") != "dependabot[bot]" or
+              (.committer.login // "") != "web-flow" or
+              (.commit.verification.verified | not)
+            ) | .sha')
+          if [[ -n "$others" ]]; then
+            echo "#$PR has commits that are not Dependabot's own; leaving it to a person."
+            echo "dependabot-only=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "dependabot-only=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  dependabot-fix:
+    name: Propose a Dependabot fix
+    needs: dependabot-fix-target
+    # !cancelled(): without a status check, `if` also needs every earlier job,
+    # `CI` included, to have succeeded.
+    if: "!cancelled() && needs.dependabot-fix-target.outputs.dependabot-only == 'true'"
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+      copilot-requests: write
+    env:
+      PR: ${{ github.event.pull_request.number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      # The PR's head, not the merge commit: the patch must apply to the branch.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      # Node.js runs the Copilot CLI only; this repository has no npm project.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+          package-manager-cache: false
+
+      # Toolchain-specific: this repository's Python toolchain.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        # A broken toolchain can be what failed CI; Copilot can still work from the logs.
+        continue-on-error: true
+
+      # This run is still going, so `gh run view --log-failed` can't read it yet.
+      # Each failed job has finished, though, and its log can be read.
+      - name: Collect the failed CI logs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OUT: ${{ runner.temp }}/dependabot-fix
+        run: |
+          set -euo pipefail
+          mkdir -p "$OUT"
+          log="$OUT/ci-failure.log"
+          : > "$log"
+          failed=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" \
+            --paginate --jq '.jobs[] | select(.conclusion == "failure") | "\(.id)\t\(.name)"') || failed=""
+          while IFS=$'\t' read -r id name; do
+            [[ -n "$id" ]] || continue
+            # A job's log can be missing for a short time after it completes.
+            for _ in 1 2 3; do
+              # Logs carry terminal escape sequences, which gh api otherwise refuses to print.
+              if job_log=$(gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$id/logs" --allow-escape-sequences); then
+                printf '=== %s\n%s\n\n' "$name" "$job_log" >> "$log"
+                break
+              fi
+              sleep 10
+            done
+          done <<< "$failed"
+          if [[ ! -s "$log" ]]; then
+            echo "::warning::Could not download the failed CI logs; Copilot works without them."
+            echo "The failed CI logs could not be downloaded. Run the checks in ci.yml to find the failure." > "$log"
+          fi
+
+      # Install and run npm outside the checkout, from main's manifests (the
+      # PR's base), so the PR can't choose the CLI that gets the token or
+      # configure it with a .npmrc.
+      - name: Install Copilot CLI
+        working-directory: ${{ runner.temp }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          cli="$RUNNER_TEMP/copilot-cli"
+          mkdir -p "$cli"
+          for file in package.json package-lock.json; do
+            gh api "repos/$GITHUB_REPOSITORY/contents/.github/copilot-cli/$file?ref=$BASE_SHA" \
+              -H 'Accept: application/vnd.github.raw+json' > "$cli/$file"
+          done
+          npm ci --ignore-scripts --prefix "$cli"
+
+      # Toolchain-specific: the prompt's setup instructions.
+      - name: Run Copilot
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          OUT: ${{ runner.temp }}/dependabot-fix
+          COPILOT: ${{ runner.temp }}/copilot-cli/node_modules/.bin/copilot
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -euo pipefail
+          prompt="CI failed on Dependabot pull request #$PR, \"$TITLE\". The failed jobs' logs are in
+          $OUT/ci-failure.log, and the CI definition is .github/workflows/ci.yml.
+
+          Find why CI fails and change this repository so it passes. Run the failing checks locally to
+          confirm the fix where you can.
+
+          - Do not weaken, skip, or delete tests or checks.
+          - Do not change anything under .github/workflows/ or .github/actions/; a fix there is not pushed.
+          - This is a Python project managed with uv. Run uv sync --locked before the checks, and run
+            them with uv run --locked as ci.yml does. If you change pyproject.toml, update uv.lock with
+            uv lock; never edit uv.lock by hand.
+          - Prefer changing this repository's code or configuration to work with the new version. Do
+            not downgrade a dependency only to make a failure go away.
+          - If a package this repository depends on declares it does not support the new version yet,
+            do not work around it. Revert this update instead, and in the note name that package and
+            its declared range and recommend closing this pull request and ignoring the update until
+            that package supports it.
+
+          Then write a short note for the reviewer to $OUT/summary.md: what broke, what you changed,
+          and what they should check. If you could not fix it, say why there instead."
+          started=$SECONDS
+          status=0
+          "$COPILOT" -p "$prompt" --allow-all-tools --add-dir "$OUT" --no-ask-user \
+            --usage-output-file "$OUT/usage.json" || status=$?
+          echo "$((SECONDS - started))" > "$OUT/duration-seconds"
+          exit "$status"
+
+      - name: Export the patch
+        if: always()
+        env:
+          OUT: ${{ runner.temp }}/dependabot-fix
+        run: |
+          set -euo pipefail
+          # Leave out caches the checks create, whatever the PR's .gitignore says.
+          printf '%s\n' .pytest_cache/ .ruff_cache/ .mypy_cache/ __pycache__/ node_modules/ .venv/ .coverage htmlcov/ \
+            > "$RUNNER_TEMP/fix-exclude"
+          git -c core.excludesFile="$RUNNER_TEMP/fix-exclude" add -A
+          # No textconv or external diff driver (Git for Windows sets one), so the patch applies.
+          git diff --cached --binary --no-textconv --no-ext-diff "$HEAD_SHA" > "$OUT/fix.patch"
+          git diff --cached --stat --no-textconv --no-ext-diff "$HEAD_SHA"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: dependabot-fix
+          # Replace any artifact of that name that the PR's code uploaded earlier in the run.
+          overwrite: true
+          path: |
+            ${{ runner.temp }}/dependabot-fix/fix.patch
+            ${{ runner.temp }}/dependabot-fix/summary.md
+            ${{ runner.temp }}/dependabot-fix/usage.json
+            ${{ runner.temp }}/dependabot-fix/duration-seconds
+          if-no-files-found: ignore
