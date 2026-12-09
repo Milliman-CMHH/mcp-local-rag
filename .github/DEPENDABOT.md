@@ -6,22 +6,32 @@ Python dependencies (`pyproject.toml` and `uv.lock`) and the Copilot CLI
 
 | Workflow | What it does |
 |---|---|
-| `ci.yml` | Runs every check: `uv sync --locked`, ruff, pyright, pytest, and actionlint and zizmor on the workflows. Its `CI` job is the one required status check. |
+| `ci.yml` | Runs every check: `uv sync --locked`, ruff, pyright, pytest, and actionlint and zizmor on the workflows. Its `CI` job is the one required status check. When `CI` fails on a PR whose commits are all Dependabot's own, its `Propose a Dependabot fix` job runs Copilot CLI and uploads the proposed fix as the `dependabot-fix` artifact. |
 | `dependabot-auto-merge.yml` | If every commit is Dependabot's own, queues a squash merge for when `CI` passes, then approves the PR. |
-| `dependabot-fix.yml` | If `CI` fails on a PR whose commits are all Dependabot's own, Copilot CLI proposes a fix, the merge app pushes it, and the people in `REVIEWERS` are asked to review it. |
+| `dependabot-fix.yml` | After that `CI` run, takes Copilot's fix from its artifact: the merge app turns off auto-merge and pushes the fix, and the people in `REVIEWERS` are asked to review it. It runs none of the PR's code. |
 
 A commit is **Dependabot's own** when it is authored by `dependabot[bot]`,
 verified, and committed by GitHub (`web-flow`). Any other commit, such as a
 Copilot fix, makes the PR wait for a person. A Copilot fix that touches
 `.github/workflows/` or `.github/actions/` is never pushed; the patch stays in
-the run's artifacts. Because this repository is public and anyone can download
-those artifacts, Copilot's session log is not saved; the artifacts hold only
-the patch, Copilot's summary and usage figures.
+the `CI` run's artifacts. Because this repository is public and anyone can
+download those artifacts, Copilot's session log is not saved; the artifacts
+hold only the patch, Copilot's summary and usage figures.
 
-This repository is public. Both workflows skip PRs from forks: they act only
-on PRs opened by `dependabot[bot]` from a branch in this repository. Neither
-gives the PR's code a token that can write to the repository, and the merge
-app's key is only available to jobs that run from `main`.
+Copilot runs in `ci.yml` under `pull_request`, not in `dependabot-fix.yml`
+under `workflow_run`. It runs the updated dependency's code, and anything
+that code writes to the Actions cache from a `pull_request` run is scoped to
+the PR (`refs/pull/N/merge`), which `main` and other PRs never restore. Under
+`workflow_run` it would be in `main`'s cache scope. The Copilot job's token
+can read the repository and make Copilot requests, with no secrets and no
+write access; `dependabot-fix.yml` treats the artifact as data and applies it
+with git.
+
+This repository is public. The Dependabot workflows and jobs skip PRs from
+forks: they act only on PRs opened by `dependabot[bot]` from a branch in this
+repository. None gives the PR's code a token that can write to the
+repository, and the merge app's key is only available to jobs that run from
+`main`.
 
 ## What happens to a Dependabot PR
 
@@ -31,8 +41,12 @@ app's key is only available to jobs that run from `main`.
 - **CI fails:** Copilot pushes a fix (or explains why it couldn't), adds the
   `dependabot-fix` label and requests review from the people in `REVIEWERS`
   in `dependabot-fix.yml`. Before pushing, it turns off the auto-merge queued
-  earlier (if that fails, the fix isn't pushed), so approving alone doesn't
-  merge it: after approving, re-enable auto-merge or merge the PR. If the fix
+  earlier (if that fails, the fix isn't pushed and the patch stays in the
+  `CI` run's artifacts), so approving alone doesn't merge it: after approving,
+  re-enable auto-merge or merge the PR. It turns auto-merge off again after
+  the push, in case a delayed `Dependabot auto-merge` run re-queued it; if it
+  is still on, the comment says to turn it off before reviewing. If the PR was
+  closed or updated while Copilot worked, the fix is not pushed. If the fix
   is wrong, push a better one or close the PR. The comment includes Copilot's
   summary as unverified plain text; review the diff, not the summary.
 - **New versions wait 7 days:** every ecosystem in `dependabot.yml` has a
