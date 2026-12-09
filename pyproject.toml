@@ -31,7 +31,7 @@ dependencies = [
     "pymupdf4llm>=0.2.9,<1",
     "qdrant-client>=1.16.2,<2",
     "semantic-text-splitter>=0.29.0,<1",
-    "sentence-transformers>=5.2.2,<6",
+    "sentence-transformers>=5.4.0,<6",
     "torch>=2.10.0,<3",
 ]
 

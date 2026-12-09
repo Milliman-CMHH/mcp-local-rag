@@ -1171,7 +1171,7 @@ requires-dist = [
     { name = "pymupdf4llm", specifier = ">=0.2.9,<1" },
     { name = "qdrant-client", specifier = ">=1.16.2,<2" },
     { name = "semantic-text-splitter", specifier = ">=0.29.0,<1" },
-    { name = "sentence-transformers", specifier = ">=5.2.2,<6" },
+    { name = "sentence-transformers", specifier = ">=5.4.0,<6" },
     { name = "torch", specifier = ">=2.10.0,<3", index = "https://download.pytorch.org/whl/cpu" },
 ]
 provides-extras = ["azure"]

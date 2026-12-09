@@ -10,6 +10,8 @@ updates:
     groups:
       all:
         patterns: ["*"]
+    cooldown:
+      default-days: 7
 
   - package-ecosystem: uv
     directory: /
@@ -20,6 +22,8 @@ updates:
     groups:
       all:
         patterns: ["*"]
+    cooldown:
+      default-days: 7
 
   # Copilot CLI used by the Dependabot fix workflow.
   - package-ecosystem: npm

@@ -14,7 +14,9 @@ A commit is **Dependabot's own** when it is authored by `dependabot[bot]`,
 verified, and committed by GitHub (`web-flow`). Any other commit, such as a
 Copilot fix, makes the PR wait for a person. A Copilot fix that touches
 `.github/workflows/` or `.github/actions/` is never pushed; the patch stays in
-the run's artifacts.
+the run's artifacts. Because this repository is public and anyone can download
+those artifacts, Copilot's session log is not saved; the artifacts hold only
+the patch, Copilot's summary and usage figures.
 
 This repository is public. Both workflows skip PRs from forks: they act only
 on PRs opened by `dependabot[bot]` from a branch in this repository. Neither
@@ -28,8 +30,14 @@ app's key is only available to jobs that run from `main`.
   code quality) pass.
 - **CI fails:** Copilot pushes a fix (or explains why it couldn't), adds the
   `dependabot-fix` label and requests review from the people in `REVIEWERS`
-  in `dependabot-fix.yml`. Once one approves, the queued merge completes. If
-  the fix is wrong, push a better one or close the PR.
+  in `dependabot-fix.yml`. Before pushing, it turns off the auto-merge queued
+  earlier (if that fails, the fix isn't pushed), so approving alone doesn't
+  merge it: after approving, re-enable auto-merge or merge the PR. If the fix
+  is wrong, push a better one or close the PR. The comment includes Copilot's
+  summary as unverified plain text; review the diff, not the summary.
+- **New versions wait 7 days:** every ecosystem in `dependabot.yml` has a
+  7-day `cooldown`, so a release that is pulled soon after publishing never
+  reaches `main`. Security updates skip the cooldown.
 - **Dependabot rebases the PR:** the fix commit is dropped (it carries
   `[dependabot skip]`) and everything starts again.
 
@@ -46,7 +54,9 @@ Repository admins set these. Each is checked by GitHub, not by the workflows.
 
    Each job asks for a token with only the permissions it needs. The token
    that pushes Copilot fixes has Contents write only, so GitHub rejects a fix
-   that changes a workflow.
+   that changes a workflow. It also turns off the PR's auto-merge before the
+   push: that needs Contents write, which the workflow's own `GITHUB_TOKEN`
+   doesn't have in that job.
 2. **An environment named `dependabot-automation`** (Settings → Environments),
    with *Deployment branches and tags* set to *Selected branches and tags* and
    a single rule for `main`. Create it before these workflows first run:
@@ -85,5 +95,5 @@ and the lockfile pins its dependencies. The fix workflow runs the CLI with a
 token that can ask Copilot for changes, so only a version that someone or
 Dependabot chose, and CI didn't flag, gets that token. Dependabot proposes a
 new version only after it has been out for 7 days (`cooldown` in
-`dependabot.yml`), because CI never runs the CLI itself and can't catch a bad
-release.
+`dependabot.yml`, as for every ecosystem), which matters most here because CI
+never runs the CLI itself and can't catch a bad release.

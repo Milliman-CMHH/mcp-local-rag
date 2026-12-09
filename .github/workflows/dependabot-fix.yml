@@ -3,15 +3,17 @@ name: Dependabot fix
 # When `CI` fails on a Dependabot PR, Copilot CLI proposes a fix, the merge app
 # pushes it to the PR, and the people in REVIEWERS are asked to review it. The
 # app's push gets a normal CI run, and `Dependabot auto-merge` won't approve
-# it, so the main ruleset's last-push approval needs a person. Once they
-# approve, the auto-merge queued earlier completes it.
+# it, so the main ruleset's last-push approval needs a person. The auto-merge
+# queued earlier is turned off before the push, so the fix merges only when a
+# reviewer re-enables auto-merge or merges it after approving.
 #
 # Only a failed `pull_request` run on a PR whose commits are all Dependabot's
 # own starts an attempt, so the CI run on the app's fix never starts another.
 # The fix commit carries `[dependabot skip]`, so Dependabot can still rebase
 # the branch, which drops the fix and starts a fresh attempt. A fix that
 # touches .github/workflows/ or .github/actions/ is not pushed; it stays in the
-# run's artifacts.
+# run's artifacts. This repository is public, so Copilot's session log is not
+# saved: anyone can download the run's artifacts.
 #
 # The agent's token can read the repository and make Copilot requests. The code
 # it builds and tests can read that token until the job ends. The Copilot CLI
@@ -103,12 +105,12 @@ jobs:
           ref: ${{ github.event.workflow_run.head_sha }}
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: lts/*
           package-manager-cache: false
 
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         # A broken toolchain can be what failed CI; Copilot can still work from the logs.
         continue-on-error: true
         with:
@@ -178,7 +180,7 @@ jobs:
           and what they should check. If you could not fix it, say why there instead."
           started=$SECONDS
           status=0
-          "$COPILOT" -p "$prompt" --allow-all-tools --add-dir "$OUT" --no-ask-user --share "$OUT/session.md" \
+          "$COPILOT" -p "$prompt" --allow-all-tools --add-dir "$OUT" --no-ask-user \
             --usage-output-file "$OUT/usage.json" || status=$?
           echo "$((SECONDS - started))" > "$OUT/duration-seconds"
           exit "$status"
@@ -203,7 +205,6 @@ jobs:
           path: |
             ${{ runner.temp }}/dependabot-fix/fix.patch
             ${{ runner.temp }}/dependabot-fix/summary.md
-            ${{ runner.temp }}/dependabot-fix/session.md
             ${{ runner.temp }}/dependabot-fix/usage.json
             ${{ runner.temp }}/dependabot-fix/duration-seconds
           if-no-files-found: ignore
@@ -234,7 +235,7 @@ jobs:
 
       # Contents write only: without Workflows write, GitHub also rejects a
       # push that changes a workflow.
-      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: merge-app
         with:
           client-id: ${{ vars.MERGE_APP_CLIENT_ID }}
@@ -256,6 +257,7 @@ jobs:
         env:
           PATCH: ${{ runner.temp }}/dependabot-fix/fix.patch
           APP_SLUG: ${{ steps.merge-app.outputs.app-slug }}
+          APP_TOKEN: ${{ steps.merge-app.outputs.token }}
         run: |
           set -euo pipefail
           if [[ ! -s "$PATCH" ]]; then
@@ -277,6 +279,14 @@ jobs:
           git -c user.name="${APP_SLUG}[bot]" \
               -c user.email="$app_id+${APP_SLUG}[bot]@users.noreply.github.com" \
               commit -m "fix(deps): make CI pass on #$PR [dependabot skip]"
+          # Turn off the auto-merge dependabot-auto-merge.yml queued, so the fix can't merge
+          # without a person even if the ruleset changes. Its token needs Contents write.
+          GH_TOKEN="$APP_TOKEN" gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --disable-auto || true
+          # gh --jq prints nothing for null, so compare in jq.
+          disabled=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json autoMergeRequest --jq '.autoMergeRequest == null') || disabled=unknown
+          if [[ "$disabled" != true ]]; then
+            echo "result=auto-merge-not-disabled" >> "$GITHUB_OUTPUT"; exit 0
+          fi
           if git push origin "HEAD:$BRANCH"; then
             echo "result=pushed" >> "$GITHUB_OUTPUT"
             echo "sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
@@ -299,16 +309,29 @@ jobs:
             if [[ -s "$PATCH" ]]; then RESULT=push-failed; else RESULT=no-fix; fi
           fi
           case "$RESULT" in
-            pushed)      lead="CI failed, and Copilot pushed $SHA to fix it." ;;
+            pushed)      lead="CI failed, and Copilot pushed $SHA to fix it. Auto-merge was turned off: after approving, re-enable auto-merge or merge the PR." ;;
             stale)       lead="CI failed, and Copilot proposed a fix, but the branch moved while it worked. The fix was not pushed." ;;
             touches-workflows) lead="CI failed, and Copilot proposed a fix that changes workflows. The fix was not pushed; the patch is in the run's artifacts for a person to apply." ;;
+            auto-merge-not-disabled) lead="CI failed, and Copilot proposed a fix, but auto-merge could not be turned off. The fix was not pushed; the patch is in the run's artifacts for a person to apply." ;;
             push-failed) lead="CI failed, and Copilot proposed a fix that could not be pushed." ;;
             *)           lead="CI failed, and Copilot did not produce a fix." ;;
           esac
           {
             echo "$lead"
             echo
-            if [[ -s "$SUMMARY" ]]; then cat "$SUMMARY"; echo; fi
+            if [[ -s "$SUMMARY" ]]; then
+              # Copilot wrote this after running the branch's dependencies, so treat it as untrusted:
+              # drop @ so it can't mention anyone, and fence it so it renders as plain text.
+              summary=$(tr -d '@' < "$SUMMARY")
+              fence='~~~~'
+              while grep -qF -- "$fence" <<< "$summary"; do fence+='~'; done
+              echo "**Copilot's summary (unverified).** Copilot wrote this after running the updated dependency's code. Review the diff, not this text."
+              echo
+              echo "${fence}text"
+              printf '%s\n' "$summary"
+              echo "$fence"
+              echo
+            fi
             if [[ -s "$USAGE" ]]; then
               # The agent ran with the branch's dependencies installed, so only numbers and a cleaned model name get through.
               jq -r --arg secs "$(tr -dc '0-9' < "$DURATION" 2>/dev/null || true)" '
@@ -327,7 +350,7 @@ jobs:
                 ""
               ' "$USAGE" || printf "Copilot's usage statistics could not be read.\n\n"
             fi
-            echo "Run, with the patch and Copilot's session as artifacts: $RUN_URL"
+            echo "Run, with the patch as an artifact: $RUN_URL"
           } > "$RUNNER_TEMP/comment.md"
           gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/comment.md"
           gh label create dependabot-fix --repo "$GITHUB_REPOSITORY" --color d93f0b \
