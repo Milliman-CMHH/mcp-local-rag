@@ -233,14 +233,15 @@ jobs:
           name: dependabot-fix
           path: ${{ runner.temp }}/dependabot-fix
 
-      # Contents write only: without Workflows write, GitHub also rejects a
-      # push that changes a workflow.
+      # Contents write and Pull requests read, no Workflows write: GitHub
+      # rejects a push that changes a workflow.
       - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: merge-app
         with:
           client-id: ${{ vars.MERGE_APP_CLIENT_ID }}
           private-key: ${{ secrets.MERGE_APP_PRIVATE_KEY }}
           permission-contents: write
+          permission-pull-requests: read
 
       # The app token is kept so the fix can be pushed. Nothing from the
       # branch runs in this job: the patch is applied with git, not built.
@@ -280,7 +281,7 @@ jobs:
               -c user.email="$app_id+${APP_SLUG}[bot]@users.noreply.github.com" \
               commit -m "fix(deps): make CI pass on #$PR [dependabot skip]"
           # Turn off the auto-merge dependabot-auto-merge.yml queued, so the fix can't merge
-          # without a person even if the ruleset changes. Its token needs Contents write.
+          # without a person even if the ruleset changes. Its token needs Contents write and Pull requests read.
           GH_TOKEN="$APP_TOKEN" gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --disable-auto || true
           # gh --jq prints nothing for null, so compare in jq.
           disabled=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json autoMergeRequest --jq '.autoMergeRequest == null') || disabled=unknown

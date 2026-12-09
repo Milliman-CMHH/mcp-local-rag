@@ -53,10 +53,10 @@ Repository admins set these. Each is checked by GitHub, not by the workflows.
    - Workflows: read and write
 
    Each job asks for a token with only the permissions it needs. The token
-   that pushes Copilot fixes has Contents write only, so GitHub rejects a fix
-   that changes a workflow. It also turns off the PR's auto-merge before the
-   push: that needs Contents write, which the workflow's own `GITHUB_TOKEN`
-   doesn't have in that job.
+   that pushes Copilot fixes has Contents write and Pull requests read but not
+   Workflows write, so GitHub rejects a fix that changes a workflow. It also
+   turns off the PR's auto-merge before the push: that needs Contents write,
+   which the workflow's own `GITHUB_TOKEN` doesn't have in that job.
 2. **An environment named `dependabot-automation`** (Settings → Environments),
    with *Deployment branches and tags* set to *Selected branches and tags* and
    a single rule for `main`. Create it before these workflows first run:
