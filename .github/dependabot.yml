@@ -25,9 +25,10 @@ updates:
     cooldown:
       default-days: 7
 
-  # Copilot CLI used by the Dependabot fix workflow.
+  # Outside .github/: Dependabot can change files there only in github-actions updates, so GitHub refuses
+  # an npm pull request that touches them.
   - package-ecosystem: npm
-    directory: /.github/copilot-cli
+    directory: /tools/copilot-cli
     schedule:
       interval: weekly
     commit-message:
