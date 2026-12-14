@@ -1,39 +1,34 @@
+# Daily, one pull request per dependency, so a failure points at one update. A passing update merges
+# without a person (dependabot-auto-merge.yml); Copilot proposes a fix for a
+# failing one, which a person reviews (dependabot-fix.yml).
 version: 2
 
 updates:
   - package-ecosystem: github-actions
-    directory: /
+    directories:
+      - /
     schedule:
-      interval: weekly
+      interval: daily
     commit-message:
-      prefix: "deps(actions):"
-    groups:
-      all:
-        patterns: ["*"]
-    cooldown:
-      default-days: 7
+      prefix: ci
+      include: scope
 
   - package-ecosystem: uv
-    directory: /
+    directories:
+      - /
     schedule:
-      interval: weekly
+      interval: daily
     commit-message:
-      prefix: "deps(python):"
-    groups:
-      all:
-        patterns: ["*"]
-    cooldown:
-      default-days: 7
+      prefix: chore
+      include: scope
 
   # Outside .github/: Dependabot can change files there only in github-actions updates, so GitHub refuses
   # an npm pull request that touches them.
   - package-ecosystem: npm
-    directory: /tools/copilot-cli
+    directories:
+      - /tools/copilot-cli
     schedule:
-      interval: weekly
+      interval: daily
     commit-message:
-      prefix: "deps(copilot-cli):"
-    open-pull-requests-limit: 1
-    # CI never runs the CLI, so wait a week for a bad release to be pulled.
-    cooldown:
-      default-days: 7
+      prefix: ci
+      include: scope
