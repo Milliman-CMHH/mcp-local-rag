@@ -22,7 +22,7 @@ classifiers = [
 ]
 dependencies = [
     "aiofiles>=25.1.0,<26",
-    "google-genai[aiohttp]>=1.67.0,<2",
+    "google-genai[aiohttp]>=1.67.0,<4",
     "markitdown[docx]>=0.1.4,<1",
     "mcp[cli]>=1.26.0,<2",
     "numpy>=2.4.2,<3",
