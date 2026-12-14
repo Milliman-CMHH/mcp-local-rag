@@ -4,10 +4,6 @@
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
     flake-parts.url = "github:hercules-ci/flake-parts";
-    git-hooks = {
-      url = "github:cachix/git-hooks.nix";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
     pyproject-nix = {
       url = "github:pyproject-nix/pyproject.nix";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -29,7 +25,6 @@
     inputs@{
       flake-parts,
       nixpkgs,
-      git-hooks,
       uv2nix,
       pyproject-nix,
       pyproject-build-systems,
@@ -47,7 +42,6 @@
         {
           pkgs,
           lib,
-          system,
           ...
         }:
         let
@@ -93,38 +87,6 @@
             '';
           };
 
-          # Git hooks configuration
-          pre-commit-check = git-hooks.lib.${system}.run {
-            src = ./.;
-            hooks = {
-              # General
-              check-added-large-files.enable = true;
-              check-case-conflicts.enable = true;
-              check-executables-have-shebangs.enable = true;
-              check-merge-conflicts.enable = true;
-              check-shebang-scripts-are-executable.enable = true;
-              check-symlinks.enable = true;
-              check-toml.enable = true;
-              check-yaml.enable = true;
-              detect-private-keys.enable = true;
-              end-of-file-fixer.enable = true;
-              fix-byte-order-marker.enable = true;
-              forbid-new-submodules.enable = true;
-              mixed-line-endings.enable = true;
-              trim-trailing-whitespace.enable = true;
-
-              # Python
-              check-python.enable = true;
-              check-builtin-literals.enable = true;
-              check-docstring-first.enable = true;
-              python-debug-statements.enable = true;
-              ruff.enable = true;
-              ruff-format.enable = true;
-
-              # Nix
-              nixfmt.enable = true;
-            };
-          };
         in
         {
           # Export the wrapped package
@@ -133,14 +95,12 @@
             inherit mcp-local-rag venv;
           };
 
-          # Pre-commit checks
-          checks = {
-            inherit pre-commit-check;
-          };
-
           # Development shell
           devShells.default = pkgs.mkShell {
             packages = with pkgs; [
+              git
+              go
+              nixfmt
               nodejs_24
               uv
             ];
@@ -159,8 +119,14 @@
               python313
             ];
 
-            inherit (pre-commit-check) shellHook;
-            buildInputs = pre-commit-check.enabledPackages;
+            # tools/prek's lockfile pins prek; npm reinstalls it when the lockfile changes.
+            shellHook = ''
+              prek_dir="$(git rev-parse --show-toplevel)/tools/prek"
+              if [ ! -x "$prek_dir/node_modules/.bin/prek" ] || [ "$prek_dir/package-lock.json" -nt "$prek_dir/node_modules/.package-lock.json" ]; then
+                npm ci --prefix "$prek_dir" --ignore-scripts --no-audit --no-fund --silent
+              fi
+              "$prek_dir/node_modules/.bin/prek" install --quiet
+            '';
           };
         };
     };

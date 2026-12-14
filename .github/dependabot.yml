@@ -22,11 +22,21 @@ updates:
       prefix: chore
       include: scope
 
+  - package-ecosystem: pre-commit
+    directories:
+      - /
+    schedule:
+      interval: daily
+    commit-message:
+      prefix: chore
+      include: scope
+
   # Outside .github/: Dependabot can change files there only in github-actions updates, so GitHub refuses
   # an npm pull request that touches them.
   - package-ecosystem: npm
     directories:
       - /tools/copilot-cli
+      - /tools/prek
     schedule:
       interval: daily
     commit-message:

@@ -4,7 +4,9 @@ mcp-local-rag/
 
 # Nix
 result
-.pre-commit-config.yaml
+
+# tools/copilot-cli and tools/prek
+node_modules/
 
 # Editor
 .vscode/

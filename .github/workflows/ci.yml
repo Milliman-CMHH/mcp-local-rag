@@ -19,6 +19,41 @@ concurrency:
 # `needs`, so adding a job here needs no ruleset change.
 # A skipped job passes `CI`; a failed or cancelled one fails it.
 jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout ${{ github.repository }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js for prek
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          package-manager-cache: false
+
+      - name: Install prek
+        run: npm ci --prefix tools/prek --ignore-scripts --no-audit --no-fund
+
+      - name: Cache hook environments
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/prek
+          key: prek-${{ runner.os }}-${{ hashFiles('.pre-commit-config.yaml', 'tools/prek/package-lock.json') }}
+
+      # The Python job runs ruff itself, and nixfmt needs the Nix dev shell.
+      - name: Run hooks
+        env:
+          SKIP: ruff,ruff-format,nixfmt
+        run: tools/prek/node_modules/.bin/prek run --all-files --show-diff-on-failure --color=always
+
   python:
     name: Python lint, typecheck, tests
     runs-on: ubuntu-latest
@@ -52,33 +87,11 @@ jobs:
       - name: pytest
         run: uv run --locked pytest tests
 
-  # Dependabot's github-actions updates merge without a person, so every workflow change gets this
-  # check first.
-  workflows:
-    name: Workflow lint
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-
-    permissions:
-      contents: read
-
-    steps:
-      - name: Checkout ${{ github.repository }}
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-
-      - name: actionlint
-        run: uvx --from "actionlint-py==1.7.12.25" actionlint -color
-
   ci:
     name: CI
     needs:
+      - lint
       - python
-      - workflows
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
