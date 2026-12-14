@@ -1,0 +1,61 @@
+# Hooks for prek (https://prek.j178.dev), which reads this file natively. tools/prek pins prek in its npm
+# lockfile. Install it and the git hooks once with `npm ci --prefix tools/prek` and
+# `tools/prek/node_modules/.bin/prek install`, or enter the Nix dev shell, which does both.
+#
+# The local hooks run programs from your PATH: uv for ruff, and nixfmt, which the Nix dev shell
+# provides. Skip what you don't have, for example `SKIP=nixfmt git commit`. CI runs every hook but
+# these: its Python job runs ruff itself, and nixfmt needs the Nix dev shell.
+#
+# Revisions are commit SHAs with a `# frozen:` tag, which Dependabot keeps current.
+default_stages: [pre-commit]
+exclude: '\.lock$'
+repos:
+  # prek's own implementations of the pre-commit-hooks checks.
+  - repo: builtin
+    hooks:
+      - id: check-added-large-files
+      - id: check-case-conflict
+      - id: check-executables-have-shebangs
+      - id: check-merge-conflict
+      - id: check-shebang-scripts-are-executable
+      - id: check-symlinks
+      - id: check-toml
+      - id: check-yaml
+      - id: detect-private-key
+      - id: end-of-file-fixer
+      - id: fix-byte-order-marker
+      - id: forbid-new-submodules
+      - id: mixed-line-ending
+      - id: trailing-whitespace
+  # The Python checks prek has no builtin for.
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c  # frozen: v6.0.0
+    hooks:
+      - id: check-ast
+      - id: check-builtin-literals
+      - id: check-docstring-first
+      - id: debug-statements
+  # Built from source with the Go on PATH.
+  - repo: https://github.com/rhysd/actionlint
+    rev: 914e7df21a07ef503a81201c76d2b11c789d3fca  # frozen: v1.7.12
+    hooks:
+      - id: actionlint
+        # actionlint 1.7.12's ShellCheck integration hangs on large scripts under WSL.
+        args: [-shellcheck=]
+  - repo: local
+    hooks:
+      - id: ruff
+        name: ruff
+        entry: uv run --locked ruff check --fix
+        language: system
+        files: '\.pyi?$'
+      - id: ruff-format
+        name: ruff-format
+        entry: uv run --locked ruff format
+        language: system
+        files: '\.pyi?$'
+      - id: nixfmt
+        name: nixfmt
+        entry: nixfmt
+        language: system
+        files: '\.nix$'

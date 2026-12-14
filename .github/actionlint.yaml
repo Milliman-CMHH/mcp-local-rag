@@ -1,5 +1,5 @@
-# actionlint doesn't know this permission yet; the Copilot CLI needs it.
 paths:
-  .github/workflows/ci.yml:
+  .github/workflows/dependabot-fix.yml:
     ignore:
+      # actionlint 1.7.12 predates the `copilot-requests` permission, which Copilot CLI's requests need.
       - 'unknown permission scope "copilot-requests"'
