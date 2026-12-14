@@ -30,7 +30,7 @@ concurrency:
 # can read that token until the job ends. Bootstrap actions and the CLI come from main, and no setup
 # action writes a cache in main's scope. Only the job that applies the patch can write to the
 # repository; it executes no branch code and cannot push workflow changes. The app's key lives only
-# in the main-only `dependabot-fix` environment, shared with the API-only auto-merge workflow.
+# in the main-only `dependabot-automation` environment, shared with the API-only auto-merge workflow.
 jobs:
   target:
     name: Find the pull request
@@ -206,7 +206,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:
-      name: dependabot-fix
+      name: dependabot-automation
       deployment: false
 
     permissions:
