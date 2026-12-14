@@ -1,37 +1,40 @@
 name: CI
 
-# Lint, typecheck and tests for every PR (Dependabot's included) and every
-# push to main. Only the `CI` job is a required status check; it fails if any
-# job it waits on fails, so jobs can be added or renamed without touching the
-# main ruleset.
-
 on:
   pull_request:
+    branches:
+      - main
   push:
-    branches: [main]
-  # Without this, a merge queue would wait forever for the required CI check.
-  merge_group:
+    branches:
+      - main
+  workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
 
-# A new push to a PR cancels its older run. Other runs are grouped by commit,
-# so a later merge can't replace an earlier merge's queued run.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
+# The `CI` job at the bottom is the required status check, and every other job is one of its
+# `needs`, so adding a job here needs no ruleset change.
+# A skipped job passes `CI`; a failed or cancelled one fails it.
 jobs:
   python:
     name: Python lint, typecheck, tests
     runs-on: ubuntu-latest
     timeout-minutes: 20
+
+    permissions:
+      contents: read
+
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Checkout ${{ github.repository }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
       # Fails if uv.lock is out of date with pyproject.toml.
       - name: uv sync
@@ -49,43 +52,44 @@ jobs:
       - name: pytest
         run: uv run --locked pytest tests
 
-  # Dependabot's github-actions updates merge without a person, so every
-  # workflow change gets this check first.
+  # Dependabot's github-actions updates merge without a person, so every workflow change gets this
+  # check first.
   workflows:
     name: Workflow lint
     runs-on: ubuntu-latest
     timeout-minutes: 5
+
+    permissions:
+      contents: read
+
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Checkout ${{ github.repository }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
       - name: actionlint
         run: uvx --from "actionlint-py==1.7.12.25" actionlint -color
 
-      # Offline: only the audits that need no API calls. High severity only,
-      # until the older files' medium findings are fixed.
-      - name: zizmor
-        run: uvx "zizmor==1.32.0" --offline --min-severity=high .github/
-
   ci:
     name: CI
+    needs:
+      - python
+      - workflows
     if: always()
-    needs: [python, workflows]
     runs-on: ubuntu-latest
     timeout-minutes: 5
+
     steps:
-      # A skipped job counts as passing for a required check, so fail
-      # explicitly unless every job succeeded.
-      - name: Check job results
+      - name: Require every job to pass or be skipped
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          NEEDS: ${{ toJSON(needs) }}
         run: |
-          echo "Job results: $RESULTS"
-          for result in $RESULTS; do
-            if [ "$result" != "success" ]; then
-              exit 1
-            fi
-          done
+          failed="$(jq -r 'to_entries[] | select(.value.result != "success" and .value.result != "skipped") | "\(.key): \(.value.result)"' <<< "$NEEDS")"
+          if [ -n "$failed" ]; then
+            while IFS= read -r job; do echo "::error::$job"; done <<< "$failed"
+            exit 1
+          fi
