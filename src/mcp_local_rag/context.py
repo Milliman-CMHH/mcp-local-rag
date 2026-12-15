@@ -2,11 +2,9 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from mcp.server.fastmcp import Context
-from mcp.server.session import ServerSession
-from mcp.types import CallToolRequest
+from mcp.server.mcpserver import Context
 
 from mcp_local_rag.storage.metadata import MetadataStore
 from mcp_local_rag.storage.vectors import VectorStore
@@ -37,7 +35,7 @@ class AppContext:
         await asyncio.to_thread(get_embedding_model)
 
 
-Ctx = Context[ServerSession, AppContext, CallToolRequest]
+Ctx = Context[AppContext, Any]
 
 
 def get_app(ctx: Ctx) -> AppContext:

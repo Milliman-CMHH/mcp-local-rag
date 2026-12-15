@@ -1,4 +1,4 @@
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 
 from mcp_local_rag.context import AppContext
 from mcp_local_rag.tools.collections import (
@@ -12,7 +12,7 @@ from mcp_local_rag.tools.indexing import index_directory, index_files, remove_do
 from mcp_local_rag.tools.search import search, search_collection
 
 
-def register_tools(mcp: FastMCP[AppContext]) -> None:
+def register_tools(mcp: MCPServer[AppContext]) -> None:
     mcp.add_tool(
         fn=create_collection,
         description="Create a new collection for organizing documents. "
