@@ -5,7 +5,8 @@ from contextlib import asynccontextmanager
 import contextlib
 import logging
 import os
-from typing import TYPE_CHECKING, AsyncIterator
+from collections.abc import AsyncGenerator
+from typing import TYPE_CHECKING
 
 from mcp.server.mcpserver import MCPServer
 
@@ -99,7 +100,7 @@ async def _background_warmup() -> None:
 
 
 @asynccontextmanager
-async def app_lifespan(server: MCPServer[AppContext]) -> AsyncIterator[AppContext]:
+async def app_lifespan(server: MCPServer[AppContext]) -> AsyncGenerator[AppContext]:
     _ = server
 
     app = AppContext(
