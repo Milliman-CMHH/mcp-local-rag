@@ -7,7 +7,7 @@ import logging
 import os
 from typing import TYPE_CHECKING, AsyncIterator
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 
 from mcp_local_rag.config import (
     AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT,
@@ -99,7 +99,7 @@ async def _background_warmup() -> None:
 
 
 @asynccontextmanager
-async def app_lifespan(server: FastMCP[AppContext]) -> AsyncIterator[AppContext]:
+async def app_lifespan(server: MCPServer[AppContext]) -> AsyncIterator[AppContext]:
     _ = server
 
     app = AppContext(
@@ -126,7 +126,7 @@ async def app_lifespan(server: FastMCP[AppContext]) -> AsyncIterator[AppContext]
             await app.azure_di_client.close()
 
 
-mcp = FastMCP[AppContext]("local-rag", lifespan=app_lifespan)
+mcp = MCPServer[AppContext]("local-rag", lifespan=app_lifespan)
 register_tools(mcp)
 
 

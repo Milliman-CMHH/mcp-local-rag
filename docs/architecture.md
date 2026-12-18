@@ -7,7 +7,7 @@ MCP Client (VS Code, etc.)
     │
     ▼
 ┌────────────────────────────────────┐
-│  FastMCP Server  (server.py)       │
+│  MCPServer     (server.py)       │
 ├────────────────────────────────────┤
 │  Tools         (tools/)            │
 ├────────────────────────────────────┤
