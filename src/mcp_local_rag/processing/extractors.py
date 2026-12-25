@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, Literal
 
 import pymupdf  # type: ignore[import-untyped]
 import pymupdf.layout  # pyright: ignore[reportUnusedImport]
@@ -164,7 +164,7 @@ def _get_retry_after_seconds(error: errors.ClientError) -> float:
     if retry_after.isdigit():
         return float(retry_after)
 
-    retry_at = cast(datetime, parsedate_to_datetime(retry_after))
+    retry_at = parsedate_to_datetime(retry_after)
     if retry_at.tzinfo is None:
         retry_at = retry_at.replace(tzinfo=timezone.utc)
 
